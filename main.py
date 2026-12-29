@@ -1,39 +1,43 @@
-import os, requests, feedparser
-from datetime import datetime, timedelta
-import google.generativeai as genai
+import os, requests, re
+from datetime import datetime
 
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
-genai.configure(api_key=GEMINI_KEY)
-model = genai.GenerativeModel("gemini-2.0-flash")
+def get_amit():
+    try:
+        r = requests.get("https://www.amitsegal.co.il/feed/", timeout=20)
+        titles = re.findall(r"<title>(.*?)</title>", r.text)[:8]
+        return "עמית סגל:\n" + "\n".join([f"- {t}" for t in titles[1:]])
+    except Exception as e:
+        return f"עמית סגל: שגיאה {e}"
 
-def get_news(feed_url, name):
-    feed = feedparser.parse(feed_url)
-    now = datetime.now()
-    items = []
-    for e in feed.entries[:20]:
-        try:
-            pub = datetime(*e.published_parsed[:6])
-            if now - pub < timedelta(hours=36):
-                items.append(f"- {e.title}\n  {e.link}")
-        except: pass
-    return f"\n\n=== {name} ===\n" + ("\n".join(items) if items else "אין חדשות חדשות")
+def get_abuali():
+    try:
+        r = requests.get("https://t.me/s/abualiexpress", timeout=20, headers={"User-Agent":"Mozilla/5.0"})
+        texts = re.findall(r'<div class="tgme_widget_message_text[^>]*>(.*?)</div>', r.text, re.DOTALL)
+        clean = []
+        for t in texts[-8:]:
+            t = re.sub(r"<[^>]+>", "", t)
+            t = t.strip()[:300]
+            if t: clean.append(f"- {t}")
+        return "אבו עלי אקספרס:\n" + "\n".join(clean)
+    except Exception as e:
+        return f"אבו עלי: שגיאה {e}"
 
-feeds = [
-    ("https://www.amitsegal.co.il/feed/", "עמית סגל"),
-    ("https://t.me/s/abualiexpress", "אבו עלי - דרך RSS"),
-]
-# אבו עלי מטלגרם - נשתמש בערוץ RSS חלופי
-text = ""
-text += get_news("https://www.amitsegal.co.il/feed/", "עמית סגל")
-# הוספת אבו עלי דרך nitter/rsshub - אם לא עובד, הסיכום יהיה מעמית סגל
-text += get_news("https://rsshub.app/telegram/channel/abualiexpress", "אבו עלי אקספרס")
+text = get_amit() + "\n\n" + get_abuali()
+print(text[:1000])
 
-prompt = f"סכם בעברית פשוטה וקצרה את החדשות האלו מהיום, עם כותרות ובולטים. תתחיל ב-סיכום חדשות להיום:\n\n{text[:15000]}"
-summary = model.generate_content(prompt).text
+prompt = f"סכם בעברית פשוטה וקצרה את החדשות הבאות, עם כותרת 'סיכום חדשות להיום' ובולטים. אל תמציא פרטים:\n\n{text[:12000]}"
+url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+res = requests.post(url, json={"contents":[{"parts":[{"text":prompt}]}]}, timeout=60)
+data = res.json()
+try:
+    summary = data["candidates"][0]["content"]["parts"][0]["text"]
+except:
+    summary = f"שגיאה מג'מיני: {str(data)[:1000]}\n\nחדשות גולמיות:\n{text[:3000]}"
 
-url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-requests.post(url, json={"chat_id": CHAT_ID, "text": summary[:4000], "parse_mode": "Markdown"})
+turl = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+requests.post(turl, json={"chat_id": CHAT_ID, "text": summary[:4000]})
 print("sent")
